@@ -56,6 +56,12 @@ type DailySummaryPosition = {
   accountReference: string;
   amount: number;
 };
+type DailyProfitSummaryRow = {
+  date: string;
+  grossProfit: number | null;
+  approvedExpenses: number | null;
+  netProfit: number | null;
+};
 type DailySummaryData = {
   asOfDate: string;
   generatedAt: string;
@@ -73,6 +79,8 @@ type DailySummaryData = {
 };
 type ReportData = {
   period: { from: string; to: string };
+  todayProfit: DailyProfitSummaryRow;
+  dailyProfitSummary: DailyProfitSummaryRow[];
   dailySummaryAvailable: boolean;
   totals: {
     sales: number;
@@ -113,7 +121,7 @@ type ReportData = {
 type Column = {
   key: string;
   label: string;
-  format?: "currency" | "kg" | "grams" | "date" | "day" | "percent";
+  format?: "currency" | "account-currency" | "kg" | "grams" | "date" | "day" | "percent";
 };
 type TabId = "overview" | "daily-summary" | "trading" | "inventory" | "customers" | "customer-advances" | "buyer-financing" | "combined-financing" | "payments" | "payment-methods" | "cash-flow" | "expenses" | "movements" | "staff" | "board";
 
@@ -134,6 +142,8 @@ const tabs: Array<{ id: TabId; label: string }> = [
   { id: "staff", label: "Staff activity" },
   { id: "board", label: "Board price history" },
 ];
+
+const REPORT_SUMMARY_PAGE_SIZE = 15;
 
 const currency = (value: unknown) => formatCurrency(Number(value ?? 0));
 const weight = (value: unknown) => formatWeight(Number(value ?? 0));
@@ -173,34 +183,34 @@ function accountTypeLabel(type: string) {
   return type;
 }
 
-function DailyPositionTable({ title, positions }: { title: string; positions: DailySummaryPosition[] }) {
+function DailyPositionTable({ title, positions, resetKey }: { title: string; positions: DailySummaryPosition[]; resetKey: string }) {
   const total = positions.reduce((sum, position) => sum + position.amount, 0);
+  const rows = positions.map((position) => ({
+    id: `${position.customerId}:${position.type}:${position.accountReference}`,
+    customer: `${position.customer} (${position.customerKind === "SUPPLIER" ? "Supplier" : "Customer"})`,
+    type: position.type,
+    accountReference: position.accountReference,
+    amount: position.amount,
+  }));
   return <Card>
     <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
     <CardContent>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[620px] text-left text-xs">
-          <thead><tr className="border-b border-[#dfe4e9] text-[#637083]">
-            <th className="py-2 pr-3">Customer / supplier</th>
-            <th className="py-2 pr-3">Position type</th>
-            <th className="py-2 pr-3">Account</th>
-            <th className="py-2 text-right">Amount (GHS)</th>
-          </tr></thead>
-          <tbody>
-            {positions.map((position) => <tr key={`${position.customerId}:${position.type}:${position.accountReference}`} className="border-b border-[#edf0f3]">
-              <td className="py-2 pr-3">{position.customer} <span className="text-[#89929d]">({position.customerKind === "SUPPLIER" ? "Supplier" : "Customer"})</span></td>
-              <td className="py-2 pr-3">{position.type}</td>
-              <td className="py-2 pr-3">{position.accountReference}</td>
-              <td className="py-2 text-right font-semibold">{currency(position.amount)}</td>
-            </tr>)}
-            {!positions.length && <tr><td colSpan={4} className="py-5 text-center text-[#89929d]">No outstanding balances in this section.</td></tr>}
-          </tbody>
-          {positions.length > 0 && <tfoot><tr className="border-t-2 border-[#dfe4e9] font-semibold">
-            <td colSpan={3} className="py-2 pr-3">Section total</td>
-            <td className="py-2 text-right">{currency(total)}</td>
-          </tr></tfoot>}
-        </table>
-      </div>
+      <ReportTable
+        rows={rows}
+        columns={makeColumns(
+          { key: "customer", label: "Customer / supplier" },
+          { key: "type", label: "Position type" },
+          { key: "accountReference", label: "Account" },
+          { key: "amount", label: "Amount (GHS)", format: "currency" },
+        )}
+        emptyMessage="No outstanding balances in this section."
+        pageSize={REPORT_SUMMARY_PAGE_SIZE}
+        resetKey={resetKey}
+        footer={positions.length > 0 && <tr>
+          <td colSpan={3} className="px-4 py-3">Section total</td>
+          <td className="px-4 py-3 text-right">{currency(total)}</td>
+        </tr>}
+      />
     </CardContent>
   </Card>;
 }
@@ -242,20 +252,28 @@ function combinedBalanceRows(row: ReportRow) {
   return balances;
 }
 
-function ReportTable({ rows, columns, emptyMessage, onCustomerClick, onStatementClick }: {
+function ReportTable({ rows, columns, emptyMessage, onCustomerClick, onStatementClick, pageSize, resetKey, footer }: {
   rows: ReportRow[];
   columns: Column[];
   emptyMessage?: string;
   onCustomerClick?: (customerId: string) => void;
   onStatementClick?: (customerId: string, customerName: string, type: FinancingStatement["type"]) => void;
+  pageSize?: number;
+  resetKey?: string;
+  footer?: ReactNode;
 }) {
-  return <div className="overflow-x-auto rounded-lg border border-[#e8ebef]">
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [resetKey]);
+  const pageCount = pageSize ? Math.max(1, Math.ceil(rows.length / pageSize)) : 1;
+  const currentPage = Math.min(page, pageCount);
+  const visibleRows = pageSize ? rows.slice((currentPage - 1) * pageSize, currentPage * pageSize) : rows;
+  const renderTable = (tableRows: ReportRow[]) => <div className="overflow-x-auto rounded-lg border border-[#e8ebef]">
     <table className="w-full min-w-[720px] text-left text-xs">
       <thead className="bg-[#f7f8fa] text-[10px] uppercase tracking-wide text-[#7c8793]">
         <tr>{columns.map((column) => <th key={column.key} className="whitespace-nowrap px-4 py-3 font-semibold">{column.label}</th>)}</tr>
       </thead>
       <tbody className="divide-y divide-[#edf0f2] bg-white">
-        {rows.map((row, index) => <tr key={String(row.id ?? row.reference ?? row.period ?? index)} className="text-[#495564]">
+        {tableRows.map((row, index) => <tr key={String(row.id ?? row.reference ?? row.period ?? index)} className="text-[#495564]">
           {columns.map((column) => <td key={column.key} className={column.key === "statement" ? "whitespace-nowrap px-4 py-3" : "max-w-[280px] truncate whitespace-nowrap px-4 py-3"}>
             {column.key === "balances" && row.type === "combined-financing"
               ? <details className="min-w-[220px]">
@@ -298,13 +316,36 @@ function ReportTable({ rows, columns, emptyMessage, onCustomerClick, onStatement
               )}><Printer size={13} /> Generate statement</Button>
               : column.key === "customer" && typeof row.customerId === "string" && onCustomerClick
               ? <button type="button" onClick={() => onCustomerClick(String(row.customerId))} className="font-medium text-left text-[#8d641f] hover:underline">{displayValue(row.customer)}</button>
+              : column.format === "account-currency"
+              ? summaryCurrency(Number(row[column.key] ?? 0), String(row.currency ?? "GHS"))
               : displayValue(row[column.key], column.format)}
           </td>)}
         </tr>)}
-        {!rows.length && <tr><td colSpan={columns.length} className="px-4 py-8 text-center text-[#89929d]">{emptyMessage ?? "No records in this date range."}</td></tr>}
+        {!tableRows.length && <tr><td colSpan={columns.length} className="px-4 py-8 text-center text-[#89929d]">{emptyMessage ?? "No records in this date range."}</td></tr>}
       </tbody>
+      {footer && <tfoot className="border-t-2 border-[#dfe4e9] font-semibold">{footer}</tfoot>}
     </table>
   </div>;
+
+  if (!pageSize) return renderTable(rows);
+  return <>
+    <div className="print:hidden">{renderTable(visibleRows)}</div>
+    <div className="hidden print:block">{renderTable(rows)}</div>
+    {rows.length > pageSize && <div className="report-controls flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f3] px-4 py-3">
+      <p className="text-[11px] text-[#89929d]">
+        Showing {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, rows.length)} of {rows.length}
+      </p>
+      <div className="flex items-center gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={() => setPage((current) => current - 1)} disabled={currentPage <= 1}>
+          Previous
+        </Button>
+        <span className="min-w-16 text-center text-xs text-[#75808d]">Page {currentPage} of {pageCount}</span>
+        <Button type="button" variant="outline" size="sm" onClick={() => setPage((current) => current + 1)} disabled={currentPage >= pageCount}>
+          Next
+        </Button>
+      </div>
+    </div>}
+  </>;
 }
 
 function Metric({ label, value }: { label: string; value: string }) {
@@ -975,10 +1016,29 @@ export function ReportsDashboard() {
     { key: "account", label: "Account" },
   );
   const sheets = useMemo(() => data ? buildSheets(data, groupedTrades) : [], [data, groupedTrades]);
+  const reportSummaryResetKey = `${activeTab}:${from}:${to}`;
   function exportExcel() {
     if (!data) return;
     downloadExcelWorkbook(`Big-Joe-Gold-Reports-${from}-to-${to}.xls`, sheets);
   }
+
+  const dailyProfitSummaryRows: ReportRow[] = (data?.dailyProfitSummary ?? []).map((row) => ({
+    date: row.date,
+    grossProfit: row.grossProfit === null ? "Unavailable" : currency(row.grossProfit),
+    approvedExpenses: row.approvedExpenses === null ? "Restricted" : currency(row.approvedExpenses),
+    netProfit: row.netProfit === null
+      ? row.approvedExpenses === null ? "Restricted" : "Unavailable"
+      : currency(row.netProfit),
+  }));
+  const todayGrossProfit = data?.todayProfit.grossProfit === null || !data
+    ? "Unavailable"
+    : currency(data.todayProfit.grossProfit);
+  const todayApprovedExpenses = !data || data.todayProfit.approvedExpenses === null
+    ? "Restricted"
+    : currency(data.todayProfit.approvedExpenses);
+  const todayNetProfit = !data || data.todayProfit.netProfit === null
+    ? !data || data.todayProfit.approvedExpenses === null ? "Restricted" : "Unavailable"
+    : currency(data.todayProfit.netProfit);
 
   const metrics = data ? [
     ["Purchase value", currency(data.totals.purchases)],
@@ -997,8 +1057,41 @@ export function ReportsDashboard() {
   if (data && activeTab === "overview") {
     reportContent = <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map(([label, value]) => <Metric key={label} label={label} value={value} />)}</div>
+      <Card>
+        <CardHeader>
+          <CardTitle>Today&apos;s profit</CardTitle>
+          <p className="text-xs text-[#7c8793]">
+            {new Date(`${data.todayProfit.date}T00:00:00.000Z`).toLocaleDateString("en-GH", { dateStyle: "full", timeZone: "Africa/Accra" })}
+          </p>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-3">
+          <Metric label="Gross profit" value={todayGrossProfit} />
+          <Metric label="Approved expenses" value={todayApprovedExpenses} />
+          <Metric label="Net profit" value={todayNetProfit} />
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Daily profit summary</CardTitle>
+          <p className="text-xs text-[#7c8793]">Daily gross profit, approved expenses, and net profit for the selected Reports date range.</p>
+        </CardHeader>
+        <CardContent>
+          <ReportTable
+            rows={dailyProfitSummaryRows}
+            columns={makeColumns(
+              { key: "date", label: "Date", format: "day" },
+              { key: "grossProfit", label: "Gross profit" },
+              { key: "approvedExpenses", label: "Approved expenses" },
+              { key: "netProfit", label: "Net profit" },
+            )}
+            emptyMessage="No daily profit data in this date range."
+            pageSize={REPORT_SUMMARY_PAGE_SIZE}
+            resetKey={reportSummaryResetKey}
+          />
+        </CardContent>
+      </Card>
       <div className="grid gap-4 xl:grid-cols-2">
-        <Card><CardHeader><CardTitle>Purchase and sales value by {grouping}</CardTitle></CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} /></CardContent></Card>
+        <Card><CardHeader><CardTitle>Purchase and sales value by {grouping}</CardTitle></CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
       </div>
       <p className="rounded-lg border border-[#e8ebef] bg-white px-4 py-3 text-xs leading-5 text-[#63707e]">{data.profitAvailability.explanation} {data.profitAvailability.method}</p>
     </>;
@@ -1012,36 +1105,34 @@ export function ReportsDashboard() {
       for (const account of accounts) {
         byCurrency.set(account.currency, (byCurrency.get(account.currency) ?? 0) + account.balance);
       }
+      const accountRows: ReportRow[] = accounts.map((account) => ({
+        id: account.id,
+        name: account.name,
+        type: accountTypeLabel(account.type),
+        currency: account.currency,
+        balance: account.balance,
+      }));
       return <Card>
         <CardHeader>
           <CardTitle>{title}</CardTitle>
           <p className="text-xs text-[#7c8793]">{source}. Balances are shown separately by currency.</p>
         </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[520px] text-left text-xs">
-              <thead><tr className="border-b border-[#dfe4e9] text-[#637083]">
-                <th className="py-2 pr-3">Account</th>
-                <th className="py-2 pr-3">Type</th>
-                <th className="py-2 pr-3">Currency</th>
-                <th className="py-2 text-right">Balance</th>
-              </tr></thead>
-              <tbody>
-                {accounts.map((account) => <tr key={account.id} className="border-b border-[#edf0f3]">
-                  <td className="py-2 pr-3">{account.name}</td>
-                  <td className="py-2 pr-3">{accountTypeLabel(account.type)}</td>
-                  <td className="py-2 pr-3">{account.currency}</td>
-                  <td className="py-2 text-right font-semibold">{summaryCurrency(account.balance, account.currency)}</td>
-                </tr>)}
-                {!accounts.length && <tr><td colSpan={4} className="py-5 text-center text-[#89929d]">No accounts recorded as of this date.</td></tr>}
-              </tbody>
-              {byCurrency.size > 0 && <tfoot><tr className="border-t-2 border-[#dfe4e9] font-semibold">
-                <td colSpan={3} className="py-2 pr-3">Balance totals by currency</td>
-                <td className="py-2 text-right">{[...byCurrency].map(([currencyCode, amount]) => `${summaryCurrency(amount, currencyCode)} ${currencyCode}`).join(" · ")}</td>
-              </tr></tfoot>}
-            </table>
-          </div>
-        </CardContent>
+        <CardContent><ReportTable
+          rows={accountRows}
+          columns={makeColumns(
+            { key: "name", label: "Account" },
+            { key: "type", label: "Type" },
+            { key: "currency", label: "Currency" },
+            { key: "balance", label: "Balance", format: "account-currency" },
+          )}
+          emptyMessage="No accounts recorded as of this date."
+          pageSize={REPORT_SUMMARY_PAGE_SIZE}
+          resetKey={dailySummary?.asOfDate}
+          footer={byCurrency.size > 0 && <tr>
+            <td colSpan={3} className="px-4 py-3">Balance totals by currency</td>
+            <td className="px-4 py-3 text-right">{[...byCurrency].map(([currencyCode, amount]) => `${summaryCurrency(amount, currencyCode)} ${currencyCode}`).join(" · ")}</td>
+          </tr>}
+        /></CardContent>
       </Card>;
     };
 
@@ -1078,18 +1169,22 @@ export function ReportsDashboard() {
               <DailyPositionTable
                 title="Customers who owe Big Joe"
                 positions={dailySummary.receivables.filter((position) => position.customerKind === "BUYER")}
+                resetKey={dailySummary.asOfDate}
               />
               <DailyPositionTable
                 title="Suppliers who owe Big Joe"
                 positions={dailySummary.receivables.filter((position) => position.customerKind === "SUPPLIER")}
+                resetKey={dailySummary.asOfDate}
               />
               <DailyPositionTable
                 title="Amounts Big Joe owes customers"
                 positions={dailySummary.payables.filter((position) => position.customerKind === "BUYER")}
+                resetKey={dailySummary.asOfDate}
               />
               <DailyPositionTable
                 title="Amounts Big Joe owes suppliers"
                 positions={dailySummary.payables.filter((position) => position.customerKind === "SUPPLIER")}
+                resetKey={dailySummary.asOfDate}
               />
               <Card>
                 <CardHeader><CardTitle>Gold stock on selected date</CardTitle></CardHeader>
@@ -1113,14 +1208,14 @@ export function ReportsDashboard() {
         <select value={grouping} onChange={(event) => setGrouping(event.target.value as ReportGrouping)} className="h-9 rounded-lg border border-[#dfe4e9] bg-white px-3 text-xs">
           <option value="day">Day</option><option value="week">Week</option><option value="month">Month</option>
         </select>
-      </CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} /></CardContent></Card>
+      </CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={`${reportSummaryResetKey}:${grouping}`} /></CardContent></Card>
       <Card><CardHeader><CardTitle>Purchase and sales transactions</CardTitle></CardHeader><CardContent><ReportTable rows={data.trades} columns={tradeColumns} /></CardContent></Card>
     </>;
   } else if (data && activeTab === "inventory") {
     const karatColumns = makeColumns({ key: "karat", label: "Karat" }, { key: "kilograms", label: "Current stock", format: "kg" }, { key: "value", label: "Book value", format: "currency" });
     reportContent = <>
       <div className="grid gap-3 sm:grid-cols-2"><Metric label="Current stock" value={weight(data.totals.inventoryKg ?? 0)} /><Metric label="Inventory valuation (FIFO book value)" value={currency(data.totals.inventoryValue ?? 0)} /></div>
-      <Card><CardHeader><CardTitle>Current stock by karat</CardTitle></CardHeader><CardContent><ReportTable rows={inventoryByKarat} columns={karatColumns} /></CardContent></Card>
+      <Card><CardHeader><CardTitle>Current stock by karat</CardTitle></CardHeader><CardContent><ReportTable rows={inventoryByKarat} columns={karatColumns} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
           <div><CardTitle>Current stock by batch</CardTitle><p className="mt-1 text-xs text-[#7c8793]">Search customer or supplier name, source, batch, location, or status.</p></div>
@@ -1209,7 +1304,7 @@ export function ReportsDashboard() {
         <Metric label="Cash returned by buyers" value={currency(total("Cash returned"))} />
         <Metric label="Gold purchases settled" value={currency(total("Gold purchase settled"))} />
       </div>
-      <Card><CardHeader><CardTitle>Current financing balances by customer</CardTitle><p className="text-xs text-[#7c8793]">Each customer appears once. Expand balances to see each ledger and the net position; generate one statement to see their combined transaction history.</p></CardHeader><CardContent><ReportTable rows={combinedFinancingAccounts.map((account) => ({ ...account, type: "combined-financing" }))} columns={financingAccountColumns} emptyMessage="No financing accounts found." onCustomerClick={openCustomer} onStatementClick={renderFinancingStatement} /></CardContent></Card>
+      <Card><CardHeader><CardTitle>Current financing balances by customer</CardTitle><p className="text-xs text-[#7c8793]">Each customer appears once. Expand balances to see each ledger and the net position; generate one statement to see their combined transaction history.</p></CardHeader><CardContent><ReportTable rows={combinedFinancingAccounts.map((account) => ({ ...account, type: "combined-financing" }))} columns={financingAccountColumns} emptyMessage="No financing accounts found." onCustomerClick={openCustomer} onStatementClick={renderFinancingStatement} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
       <Card><CardHeader><CardTitle>Combined financing activity</CardTitle><p className="text-xs text-[#7c8793]">Supplier advance and customer financing activity within the selected date range. Select a customer name to view their details.</p></CardHeader><CardContent><ReportTable rows={financingRows} columns={financingColumns} emptyMessage="No supplier advance or customer financing activity in this date range." onCustomerClick={openCustomer} /></CardContent></Card>
     </> : <>
       <Card className="financing-summary-print-root">
@@ -1229,11 +1324,21 @@ export function ReportsDashboard() {
             <h3 className="text-lg font-semibold">Big Joe Gold — {customerAdvances ? "Daily Supplier Gold Advances Summary" : "Daily Customer Gold Financing Summary"}</h3>
             <p className="text-xs">Period: {new Date(data.period.from).toLocaleDateString("en-GH")} to {new Date(data.period.to).toLocaleDateString("en-GH")}</p>
           </div>
-          <ReportTable
-            rows={customerAdvances ? data.supplierDailySummary ?? [] : data.buyerFinancingDailySummary ?? []}
-            columns={customerAdvances ? dailySupplierColumns : dailyBuyerFinancingColumns}
-            emptyMessage={`No ${customerAdvances ? "supplier purchase" : "customer financing"} activity in this date range.`}
-          />
+          {customerAdvances
+            ? <ReportTable
+              rows={data.supplierDailySummary ?? []}
+              columns={dailySupplierColumns}
+              emptyMessage="No supplier purchase activity in this date range."
+              pageSize={REPORT_SUMMARY_PAGE_SIZE}
+              resetKey={reportSummaryResetKey}
+            />
+            : <ReportTable
+              rows={data.buyerFinancingDailySummary ?? []}
+              columns={dailyBuyerFinancingColumns}
+              emptyMessage="No customer financing activity in this date range."
+              pageSize={REPORT_SUMMARY_PAGE_SIZE}
+              resetKey={reportSummaryResetKey}
+            />}
         </CardContent>
       </Card>
       {customerAdvances && <Card className="manso-summary-print-root">
@@ -1255,6 +1360,8 @@ export function ReportsDashboard() {
             rows={data.mansoDailySummary ?? []}
             columns={dailyMansoColumns}
             emptyMessage="No Manso Branch funds activity in this date range."
+            pageSize={REPORT_SUMMARY_PAGE_SIZE}
+            resetKey={reportSummaryResetKey}
           />
         </CardContent>
       </Card>}
@@ -1268,7 +1375,7 @@ export function ReportsDashboard() {
           <Metric label="Gold purchases settled" value={currency(total("Gold purchase settled"))} />
         </>}
       </div>
-      <Card><CardHeader><CardTitle>Current balances by customer</CardTitle><p className="text-xs text-[#7c8793]">Balances are current as of report generation; activity below uses the selected date range. Generate a statement for full account history.</p></CardHeader><CardContent><ReportTable rows={financingAccounts} columns={financingAccountColumns} emptyMessage={`No ${customerAdvances ? "supplier gold advance" : "customer gold financing"} accounts found.`} onCustomerClick={openCustomer} onStatementClick={(customerId, customerName) => renderFinancingStatement(customerId, customerName, customerAdvances ? "customer-advances" : "buyer-financing")} /></CardContent></Card>
+      <Card><CardHeader><CardTitle>Current balances by customer</CardTitle><p className="text-xs text-[#7c8793]">Balances are current as of report generation; activity below uses the selected date range. Generate a statement for full account history.</p></CardHeader><CardContent><ReportTable rows={financingAccounts} columns={financingAccountColumns} emptyMessage={`No ${customerAdvances ? "supplier gold advance" : "customer gold financing"} accounts found.`} onCustomerClick={openCustomer} onStatementClick={(customerId, customerName) => renderFinancingStatement(customerId, customerName, customerAdvances ? "customer-advances" : "buyer-financing")} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
       <Card><CardHeader><CardTitle>Activity by customer</CardTitle><p className="text-xs text-[#7c8793]">Activity within the selected date range. Select a customer name to view their details.</p></CardHeader><CardContent><ReportTable rows={financingRows} columns={financingColumns} emptyMessage={`No ${customerAdvances ? "supplier gold advance" : "customer gold financing"} activity in this date range.`} onCustomerClick={openCustomer} /></CardContent></Card>
     </>;
   } else if (data && activeTab === "payments") {
@@ -1338,7 +1445,7 @@ export function ReportsDashboard() {
       </div>
       <Card>
         <CardHeader><CardTitle>Totals by cash account</CardTitle><p className="text-xs text-[#7c8793]">Each account is reported separately for the selected date range. Net movement is money received minus money paid.</p></CardHeader>
-        <CardContent><ReportTable rows={accountTotals} columns={summaryColumns} emptyMessage="No cash accounts are available for this report." /></CardContent>
+        <CardContent><ReportTable rows={accountTotals} columns={summaryColumns} emptyMessage="No cash accounts are available for this report." pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent>
       </Card>
       <Card className="account-statement-print-root">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
@@ -1532,7 +1639,7 @@ export function ReportsDashboard() {
             </div>
           </div>
           <div className="text-right">
-            <h2 id="financing-statement-title" className="text-lg font-semibold uppercase tracking-wide text-[#17212f]">{statement.type === "combined-financing" ? "Combined Financing" : statement.type === "customer-advances" ? "Supplier Gold Advance" : "Customer Gold Financing"} Statement</h2>
+            <h2 id="financing-statement-title" className="text-lg font-semibold uppercase tracking-wide text-[#17212f]">{statement.type === "combined-financing" ? "Combined Financing" : statement.type === "customer-advances" ? statement.customerKind === "SUPPLIER" ? "Supplier Gold Advance" : "Customer Gold Advance" : "Customer Gold Financing"} Statement</h2>
             <p className="mt-1 text-xs text-[#637083]">Generated {new Date().toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short" })}</p>
           </div>
         </header>

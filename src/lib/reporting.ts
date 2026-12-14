@@ -124,6 +124,64 @@ export function calculateNetProfit(grossProfit: string | number | null, expenses
   return Number(netPesewas) / 100;
 }
 
+export type DailyProfitSummaryRow = {
+  date: string;
+  grossProfit: number | null;
+  approvedExpenses: number | null;
+  netProfit: number | null;
+};
+
+export function buildDailyProfitSummary(
+  sales: Array<{ date: string; profit: string | number | null }>,
+  expenses: Array<{ date: string; amount: string | number; approved: boolean }>,
+  from: string,
+  to: string,
+  expensesAvailable = true,
+): DailyProfitSummaryRow[] {
+  const firstDay = dateOnly(from);
+  const lastDay = dateOnly(to);
+  const firstDate = new Date(`${firstDay}T00:00:00.000Z`);
+  const lastDate = new Date(`${lastDay}T00:00:00.000Z`);
+  if (firstDate > lastDate) throw new RangeError("Daily profit summary start date must not follow its end date");
+
+  const days = new Map<string, { grossPesewas: bigint; expensePesewas: bigint; costBasisComplete: boolean }>();
+  for (const date = new Date(firstDate); date <= lastDate; date.setUTCDate(date.getUTCDate() + 1)) {
+    days.set(date.toISOString().slice(0, 10), {
+      grossPesewas: BigInt(0),
+      expensePesewas: BigInt(0),
+      costBasisComplete: true,
+    });
+  }
+
+  for (const sale of sales) {
+    const day = days.get(dateOnly(sale.date));
+    if (!day) continue;
+    if (sale.profit === null) {
+      day.costBasisComplete = false;
+    } else {
+      day.grossPesewas += amountInPesewas(sale.profit);
+    }
+  }
+
+  for (const expense of expenses) {
+    const day = days.get(dateOnly(expense.date));
+    if (day && expense.approved) day.expensePesewas += amountInPesewas(expense.amount);
+  }
+
+  return [...days].map(([date, day]) => {
+    const grossProfit = day.costBasisComplete ? Number(day.grossPesewas) / 100 : null;
+    const approvedExpenses = expensesAvailable ? Number(day.expensePesewas) / 100 : null;
+    return {
+      date,
+      grossProfit,
+      approvedExpenses,
+      netProfit: grossProfit === null || !expensesAvailable
+        ? null
+        : Number(day.grossPesewas - day.expensePesewas) / 100,
+    };
+  });
+}
+
 function dateOnly(value: string) {
   return new Date(value).toISOString().slice(0, 10);
 }

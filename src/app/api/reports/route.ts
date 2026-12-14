@@ -6,7 +6,7 @@ import { formatDecimalTruncated } from "@/lib/decimal-policy";
 import { apiError, HttpError } from "@/lib/http";
 import { prisma } from "@/lib/prisma";
 import { calculateCustomerAdvanceBalance } from "@/lib/customer-advance-balance";
-import { buildDailyBuyerFinancingSummary, buildDailyMansoBranchSummary, buildDailySupplierPurchaseSummary, calculateNetProfit, calculateProfitMetrics } from "@/lib/reporting";
+import { buildDailyBuyerFinancingSummary, buildDailyMansoBranchSummary, buildDailyProfitSummary, buildDailySupplierPurchaseSummary, calculateNetProfit, calculateProfitMetrics } from "@/lib/reporting";
 
 const zero = () => new Prisma.Decimal(0);
 const MAX_REPORT_RANGE_DAYS = 366;
@@ -45,6 +45,13 @@ export async function GET(request: Request) {
     const readBoard = can(user.role, "board:read", user.permissions);
     const readStaff = can(user.role, "staff:read", user.permissions);
     const readCustomerDetails = can(user.role, "customers:personal:read", user.permissions);
+    const todayStart = new Date();
+    todayStart.setUTCHours(0, 0, 0, 0);
+    const todayEnd = new Date(todayStart);
+    todayEnd.setUTCDate(todayEnd.getUTCDate() + 1);
+    todayEnd.setUTCMilliseconds(todayEnd.getUTCMilliseconds() - 1);
+    const todayKey = todayStart.toISOString().slice(0, 10);
+    const reportContainsFullToday = from <= todayStart && to >= todayEnd;
 
     const [
       trades,
@@ -61,6 +68,8 @@ export async function GET(request: Request) {
       buyerFinanceAccounts,
       paymentAccounts,
       mansoBranch,
+      todaySales,
+      todayExpenses,
     ] = await Promise.all([
       prisma.trade.findMany({
         where: {
@@ -300,6 +309,32 @@ export async function GET(request: Request) {
       readPayments
         ? prisma.mansoBranch.findUnique({ where: { id: "manso" }, select: { cashAccountId: true } })
         : Promise.resolve(null),
+      reportContainsFullToday
+        ? Promise.resolve(null)
+        : prisma.trade.findMany({
+          where: {
+            transactionDate: { gte: todayStart, lte: todayEnd },
+            type: "SALE",
+            status: { in: ["POSTED", "RETURNED"] },
+          },
+          select: {
+            transactionDate: true,
+            totalAmount: true,
+            costBasis: true,
+            corrections: {
+              select: {
+                creditAmount: true,
+                allocations: { select: { grams: true, lot: { select: { costPerGram: true } } } },
+              },
+            },
+          },
+        }),
+      readPayments && !reportContainsFullToday
+        ? prisma.cashMovement.findMany({
+          where: { movementDate: { gte: todayStart, lte: todayEnd }, type: "EXPENSE" },
+          select: { movementDate: true, amount: true, approvalStatus: true },
+        })
+        : Promise.resolve(null),
     ]);
     const mansoMovements = mansoBranch
       ? await prisma.cashMovement.findMany({
@@ -534,6 +569,51 @@ export async function GET(request: Request) {
     const netProfit = expenses
       ? calculateNetProfit(profit, approvedExpenses.map((movement) => movement.amount.toFixed(2)))
       : null;
+    const profitSales = tradeRows
+      .filter((trade) => trade.type === "SALE")
+      .map((trade) => ({ date: trade.transactionDate, profit: trade.profit }));
+    const profitExpenses = (cashMovements ?? [])
+      .filter((movement) => movement.type === "EXPENSE")
+      .map((movement) => ({
+        date: movement.movementDate.toISOString(),
+        amount: movement.amount.toFixed(2),
+        approved: ["NOT_REQUIRED", "APPROVED"].includes(movement.approvalStatus),
+      }));
+    const todayProfitSales = todaySales
+      ? todaySales.map((trade) => {
+        const credits = trade.corrections.reduce((sum, correction) => sum.plus(correction.creditAmount), zero());
+        const returnedCost = trade.corrections.reduce((correctionSum, correction) =>
+          correctionSum.plus(correction.allocations.reduce((allocationSum, allocation) =>
+            allocationSum.plus(new Prisma.Decimal(allocation.grams).mul(allocation.lot.costPerGram)), zero())), zero());
+        const netSales = Prisma.Decimal.max(zero(), trade.totalAmount.minus(credits));
+        const costAfterReturns = Prisma.Decimal.max(zero(), trade.costBasis.minus(returnedCost));
+        return {
+          date: trade.transactionDate.toISOString(),
+          profit: trade.costBasis.greaterThan(0) ? netSales.minus(costAfterReturns).toNumber() : null,
+        };
+      })
+      : profitSales.filter((sale) => sale.date.slice(0, 10) === todayKey);
+    const todayProfitExpenses = todayExpenses
+      ? todayExpenses.map((movement) => ({
+        date: movement.movementDate.toISOString(),
+        amount: movement.amount.toFixed(2),
+        approved: ["NOT_REQUIRED", "APPROVED"].includes(movement.approvalStatus),
+      }))
+      : profitExpenses.filter((expense) => expense.date.slice(0, 10) === todayKey);
+    const dailyProfitSummary = buildDailyProfitSummary(
+      profitSales,
+      profitExpenses,
+      from.toISOString(),
+      to.toISOString(),
+      readPayments,
+    );
+    const todayProfit = buildDailyProfitSummary(
+      todayProfitSales,
+      todayProfitExpenses,
+      todayKey,
+      todayKey,
+      readPayments,
+    )[0];
 
     const inventoryRows = inventoryLots?.map((lot) => ({
       id: lot.id,
@@ -604,6 +684,8 @@ export async function GET(request: Request) {
     return Response.json({
       period: { from: from.toISOString(), to: to.toISOString() },
       dailySummaryAvailable: readPayments && readInventory && readCustomerDetails,
+      todayProfit,
+      dailyProfitSummary,
       totals: {
         sales: salesValue.toNumber(),
         purchases: purchaseValue.toNumber(),
