@@ -123,10 +123,11 @@ type Column = {
   label: string;
   format?: "currency" | "account-currency" | "kg" | "grams" | "date" | "day" | "percent";
 };
-type TabId = "overview" | "daily-summary" | "trading" | "inventory" | "customers" | "customer-advances" | "buyer-financing" | "combined-financing" | "payments" | "payment-methods" | "cash-flow" | "expenses" | "movements" | "staff" | "board";
+type TabId = "overview" | "daily-profit" | "daily-summary" | "trading" | "inventory" | "customers" | "customer-advances" | "buyer-financing" | "combined-financing" | "payments" | "payment-methods" | "cash-flow" | "expenses" | "movements" | "staff" | "board";
 
 const tabs: Array<{ id: TabId; label: string }> = [
   { id: "overview", label: "Overview" },
+  { id: "daily-profit", label: "Daily profit" },
   { id: "daily-summary", label: "Daily summary" },
   { id: "trading", label: "Purchases & sales" },
   { id: "inventory", label: "Current stock" },
@@ -1057,6 +1058,13 @@ export function ReportsDashboard() {
   if (data && activeTab === "overview") {
     reportContent = <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map(([label, value]) => <Metric key={label} label={label} value={value} />)}</div>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <Card><CardHeader><CardTitle>Purchase and sales value by {grouping}</CardTitle></CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
+      </div>
+      <p className="rounded-lg border border-[#e8ebef] bg-white px-4 py-3 text-xs leading-5 text-[#63707e]">{data.profitAvailability.explanation} {data.profitAvailability.method}</p>
+    </>;
+  } else if (data && activeTab === "daily-profit") {
+    reportContent = <>
       <Card>
         <CardHeader>
           <CardTitle>Today&apos;s profit</CardTitle>
@@ -1090,10 +1098,6 @@ export function ReportsDashboard() {
           />
         </CardContent>
       </Card>
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card><CardHeader><CardTitle>Purchase and sales value by {grouping}</CardTitle></CardHeader><CardContent><ReportTable rows={groupedTrades} columns={groupedColumns} pageSize={REPORT_SUMMARY_PAGE_SIZE} resetKey={reportSummaryResetKey} /></CardContent></Card>
-      </div>
-      <p className="rounded-lg border border-[#e8ebef] bg-white px-4 py-3 text-xs leading-5 text-[#63707e]">{data.profitAvailability.explanation} {data.profitAvailability.method}</p>
     </>;
   } else if (data && activeTab === "daily-summary") {
     const renderAccountBalances = (
